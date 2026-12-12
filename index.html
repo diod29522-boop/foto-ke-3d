@@ -27,17 +27,16 @@
   button, a.btn { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 12px 16px;
            background: var(--accent); color: var(--accent-fg); cursor: pointer; width: 100%;
            text-align: center; text-decoration: none; display: block; }
-  button.ghost, a.btn.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line); }
   button:focus-visible, a.btn:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   input[type=file] { display: none; }
-  #stage { position: relative; width: 100%; height: 380px; background: var(--stage); border-radius: 10px; overflow: hidden; touch-action: none; }
+  #stage { position: relative; width: 100%; height: 400px; background: var(--stage); border-radius: 10px; overflow: hidden; touch-action: none; }
   #stage canvas { display: block; width: 100%; height: 100%; }
   #empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; color: var(--muted); font-size: .95rem; pointer-events: none; }
   #status { min-height: 1.4em; font-size: .9rem; color: var(--muted); }
   #status.err { color: var(--err); }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .row > * { flex: 1 1 140px; min-width: 0; }
-  .row label { display: flex; gap: 8px; align-items: center; font-size: .9rem; color: var(--muted); flex: 0 0 auto; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .chk { display: flex; gap: 8px; align-items: center; font-size: .9rem; color: var(--muted); }
 </style>
 <script type="importmap">
 { "imports": {
@@ -50,13 +49,13 @@
 <main>
   <header>
     <h1>Foto ke 3D</h1>
-    <p class="sub">Buat bentuk 3D dari satu foto, lalu putar hasilnya di sini.</p>
+    <p class="sub">Buat bentuk 3D dari satu foto, lalu lihat hasilnya lengkap dengan warna dari foto.</p>
   </header>
 
   <section class="card">
     <h2>1. Buat model dari foto</h2>
     <ol>
-      <li>Ketuk tombol di bawah, halaman generator terbuka di tab baru.</li>
+      <li>Ketuk tombol di bawah, generator terbuka di tab baru.</li>
       <li>Unggah foto, ketuk <b>Generate Shape</b>, tunggu sampai model muncul.</li>
       <li>Ketuk <b>Download</b> untuk menyimpan file hasilnya (.obj).</li>
     </ol>
@@ -65,33 +64,16 @@
 
   <section class="card">
     <h2>2. Lihat hasilnya</h2>
-    <div id="stage"><div id="empty">Belum ada model.<br>Pilih file .obj atau .glb dari HP.</div></div>
+    <div id="stage"><div id="empty">Belum ada model.<br>Pilih file model dan foto yang sama.</div></div>
     <div id="status" role="status"></div>
-    <button id="pick" type="button">Pilih file model (.obj / .glb)</button>
+    <div class="row">
+      <button id="pick" type="button">Pilih file model</button>
+      <button id="pickPhoto" type="button">Pilih foto</button>
+    </div>
     <input id="file" type="file">
-    <div class="row">
-      <label><input id="rot" type="checkbox" checked> Putar otomatis</label>
-      <label><input id="wire" type="checkbox"> Garis kerangka</label>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>3. Beri warna dari foto (opsional)</h2>
-    <p class="sub">Foto ditempel dari arah depan. Paling cocok untuk wajah atau benda yang difoto lurus dari depan.</p>
-    <button id="pickPhoto" type="button">Pilih foto untuk warna</button>
     <input id="photo" type="file" accept="image/*">
-    <div class="row">
-      <label for="zoom">Ukuran foto</label>
-      <input id="zoom" type="range" min="0.5" max="2" step="0.02" value="1">
-    </div>
-    <div class="row">
-      <label for="shift">Geser naik/turun</label>
-      <input id="shift" type="range" min="-0.5" max="0.5" step="0.01" value="0">
-    </div>
-    <div class="row">
-      <label><input id="flip" type="checkbox"> Balik kiri-kanan</label>
-      <button id="noColor" class="ghost" type="button">Hapus warna</button>
-    </div>
+    <label class="chk"><input id="rot" type="checkbox" checked> Putar otomatis</label>
+    <button id="noColor" class="ghost" type="button" hidden>Hapus warna</button>
   </section>
 </main>
 
@@ -104,6 +86,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 const $ = id => document.getElementById(id);
 const status = (t, err = false) => { $("status").textContent = t; $("status").className = err ? "err" : ""; };
 
+// ---------- Panggung 3D ----------
 const stage = $("stage");
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -111,10 +94,10 @@ stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 1000);
-camera.position.set(0, 0.4, 3);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x556068, 1.4));
-const key = new THREE.DirectionalLight(0xffffff, 2.2);
-key.position.set(3, 4, 5);
+camera.position.set(0, 0.3, 3.2);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x667078, 1.5));
+const key = new THREE.DirectionalLight(0xffffff, 1.8);
+key.position.set(2, 3, 5);
 scene.add(key);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -131,15 +114,42 @@ function resize() {
 new ResizeObserver(resize).observe(stage);
 resize();
 
+// ---------- Bahan ----------
+const grayMat = new THREE.MeshStandardMaterial({ color: 0xbfc5c2, roughness: 0.7, metalness: 0, side: THREE.DoubleSide });
+
+// Bahan berfoto: tekstur dari foto untuk sisi depan, warna rata-rata untuk sisi dan belakang
+const U = {
+  sideTop: { value: new THREE.Color(0.3, 0.3, 0.3) },
+  sideBot: { value: new THREE.Color(0.6, 0.5, 0.45) },
+  yMin: { value: 0 },
+  yMax: { value: 1 }
+};
+const photoMat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
+photoMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, U);
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying float vFront;\nvarying float vWorldY;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvFront = normal.z;\nvWorldY = (modelMatrix * vec4(transformed, 1.0)).y;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", "#include <common>\nvarying float vFront;\nvarying float vWorldY;\nuniform vec3 sideTop;\nuniform vec3 sideBot;\nuniform float yMin;\nuniform float yMax;")
+    .replace("#include <map_fragment>", `#include <map_fragment>
+      float hgt = yMax - yMin;
+      float topness = smoothstep(yMin + 0.62 * hgt, yMin + 0.80 * hgt, vWorldY);
+      vec3 sideCol = mix(sideBot, sideTop, topness);
+      float frontness = smoothstep(0.15, 0.6, vFront);
+      diffuseColor.rgb = mix(sideCol, diffuseColor.rgb, frontness);`);
+};
+
+// ---------- Model ----------
 let current = null;
-const mat = new THREE.MeshStandardMaterial({ color: 0xbfc5c2, roughness: 0.7, metalness: 0.0, side: THREE.DoubleSide });
+let photo = null; // { canvas, tex, bbox:{x0,y0,x1,y1} }
 
 function setModel(obj) {
   if (current) scene.remove(current);
   obj.traverse(o => {
     if (o.isMesh) {
-      if (!o.material || o.material.isMeshBasicMaterial || !o.material.map) o.material = mat;
-      if (o.geometry && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+      o.material = grayMat;
     }
   });
   const box = new THREE.Box3().setFromObject(obj);
@@ -154,10 +164,123 @@ function setModel(obj) {
   controls.target.set(0, 0, 0);
   controls.update();
   $("empty").hidden = true;
-  if (photoData) applyColor();
+  if (photo) applyPhoto(); else status("Model dibuka. Pilih foto agar berwarna.");
 }
 
+// ---------- Foto: baca, cari posisi benda, hitung warna sisi ----------
+function analyze(canvas) {
+  const W = canvas.width, H = canvas.height;
+  const d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
+
+  // warna latar dari tepi foto
+  const ring = Math.max(1, Math.round(Math.min(W, H) * 0.02));
+  let br = 0, bg = 0, bb = 0, bn = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (x >= ring && x < W - ring && y >= ring && y < H - ring) { x = W - ring - 1; continue; }
+    const k = (y * W + x) * 4;
+    if (d[k + 3] < 128) continue;
+    br += d[k]; bg += d[k + 1]; bb += d[k + 2]; bn++;
+  }
+  const hasBg = bn > 0;
+  if (hasBg) { br /= bn; bg /= bn; bb /= bn; }
+
+  const isSubject = k => {
+    if (d[k + 3] < 128) return false;
+    if (!hasBg) return true;
+    const dr = d[k] - br, dg = d[k + 1] - bg, db = d[k + 2] - bb;
+    return Math.sqrt(dr * dr + dg * dg + db * db) > 30;
+  };
+
+  const rows = new Uint32Array(H), cols = new Uint32Array(W);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (isSubject((y * W + x) * 4)) { rows[y]++; cols[x]++; }
+  }
+  const tr = Math.max(2, W * 0.01), tc = Math.max(2, H * 0.01);
+  let y0 = 0, y1 = H - 1, x0 = 0, x1 = W - 1;
+  while (y0 < H && rows[y0] < tr) y0++;
+  while (y1 > y0 && rows[y1] < tr) y1--;
+  while (x0 < W && cols[x0] < tc) x0++;
+  while (x1 > x0 && cols[x1] < tc) x1--;
+  if (y1 - y0 < H * 0.2 || x1 - x0 < W * 0.2) { x0 = 0; y0 = 0; x1 = W - 1; y1 = H - 1; } // gagal deteksi, pakai seluruh foto
+
+  // warna rata-rata: bagian atas (rambut/atas benda) dan bagian tengah
+  const sh = y1 - y0 + 1;
+  const topLimit = y0 + sh * 0.22, midLo = y0 + sh * 0.25, midHi = y0 + sh * 0.75;
+  const top = [0, 0, 0, 0], mid = [0, 0, 0, 0];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const k = (y * W + x) * 4;
+    if (!isSubject(k)) continue;
+    const acc = y < topLimit ? top : (y >= midLo && y <= midHi ? mid : null);
+    if (!acc) continue;
+    acc[0] += d[k]; acc[1] += d[k + 1]; acc[2] += d[k + 2]; acc[3]++;
+  }
+  const toColor = (a, fb) => {
+    const n = a[3] || 1;
+    return new THREE.Color().setRGB((a[3] ? a[0] / n : fb) / 255, (a[3] ? a[1] / n : fb) / 255, (a[3] ? a[2] / n : fb) / 255, THREE.SRGBColorSpace);
+  };
+  return { bbox: { x0, y0, x1, y1 }, top: toColor(top, 90), mid: toColor(mid, 160) };
+}
+
+function loadPhoto(file) {
+  const img = new Image();
+  img.onload = () => {
+    const k = Math.min(1, 2048 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.width * k));
+    c.height = Math.max(1, Math.round(img.height * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(img.src);
+    const a = analyze(c);
+    if (photo && photo.tex) photo.tex.dispose();
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    photo = { canvas: c, tex, bbox: a.bbox };
+    U.sideTop.value.copy(a.top);
+    U.sideBot.value.copy(a.mid);
+    photoMat.map = tex;
+    photoMat.needsUpdate = true;
+    if (current) applyPhoto(); else status("Foto siap. Pilih file model untuk menempelkannya.");
+  };
+  img.onerror = () => status("Foto tidak bisa dibaca.", true);
+  img.src = URL.createObjectURL(file);
+}
+
+// Tempelkan foto: kotak benda di foto dicocokkan otomatis ke kotak model
+function applyPhoto() {
+  if (!current || !photo) return;
+  current.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(current);
+  const c = box.getCenter(new THREE.Vector3());
+  const sz = box.getSize(new THREE.Vector3());
+  const W = photo.canvas.width, H = photo.canvas.height;
+  const b = photo.bbox;
+  const bw = (b.x1 - b.x0 + 1), bh = (b.y1 - b.y0 + 1);
+  const bcx = (b.x0 + b.x1) / 2, bcy = (b.y0 + b.y1) / 2;
+  const v = new THREE.Vector3();
+  U.yMin.value = box.min.y;
+  U.yMax.value = box.max.y;
+  current.traverse(o => {
+    if (!o.isMesh) return;
+    const pos = o.geometry.attributes.position;
+    const uv = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      const px = bcx + (v.x - c.x) / (sz.x || 1) * bw;
+      const py = bcy - (v.y - c.y) / (sz.y || 1) * bh;
+      uv[i * 2] = px / W;
+      uv[i * 2 + 1] = 1 - py / H;
+    }
+    o.geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    o.material = photoMat;
+  });
+  $("noColor").hidden = false;
+  status("Selesai. Warna sudah ditempel otomatis dari foto.");
+}
+
+// ---------- Tombol ----------
 $("pick").addEventListener("click", () => $("file").click());
+$("pickPhoto").addEventListener("click", () => $("photo").click());
 
 $("file").addEventListener("change", async e => {
   const f = e.target.files[0];
@@ -166,8 +289,7 @@ $("file").addEventListener("change", async e => {
   status("Membaca " + f.name + "...");
   try {
     if (ext === "obj") {
-      const text = await f.text();
-      setModel(new OBJLoader().parse(text));
+      setModel(new OBJLoader().parse(await f.text()));
     } else if (ext === "glb" || ext === "gltf") {
       const buf = await f.arrayBuffer();
       const gltf = await new Promise((ok, fail) => new GLTFLoader().parse(buf, "", ok, fail));
@@ -175,80 +297,23 @@ $("file").addEventListener("change", async e => {
     } else {
       throw new Error("Format tidak dikenali. Pilih file .obj atau .glb.");
     }
-    status("Geser untuk memutar, cubit untuk zoom.");
   } catch (err) {
     status("Gagal membuka file: " + (err && err.message ? err.message : err), true);
   }
   e.target.value = "";
 });
 
-$("rot").addEventListener("change", e => { controls.autoRotate = e.target.checked; });
-$("wire").addEventListener("change", e => { mat.wireframe = e.target.checked; colorMat.wireframe = e.target.checked; });
-
-// ---- Warna dari foto: foto ditempel dari depan ke setiap titik model ----
-let photoData = null;
-const colorMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
-
-function loadPhoto(file) {
-  const img = new Image();
-  img.onload = () => {
-    const k = Math.min(1, 1024 / Math.max(img.width, img.height));
-    const c = document.createElement("canvas");
-    c.width = Math.max(1, Math.round(img.width * k));
-    c.height = Math.max(1, Math.round(img.height * k));
-    const ctx = c.getContext("2d");
-    ctx.drawImage(img, 0, 0, c.width, c.height);
-    photoData = ctx.getImageData(0, 0, c.width, c.height);
-    URL.revokeObjectURL(img.src);
-    if (current) { applyColor(); status("Warna dari foto sudah ditempel."); }
-    else status("Foto siap. Buka file model (langkah 2) untuk menempelkannya.");
-  };
-  img.onerror = () => status("Foto tidak bisa dibaca.", true);
-  img.src = URL.createObjectURL(file);
-}
-
-function applyColor() {
-  if (!current || !photoData) return;
-  current.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(current);
-  const c = box.getCenter(new THREE.Vector3());
-  const h = box.getSize(new THREE.Vector3()).y || 1;
-  const W = photoData.width, H = photoData.height, d = photoData.data;
-  const aspect = W / H;
-  const f = 1 / Number($("zoom").value);
-  const shift = Number($("shift").value);
-  const flip = $("flip").checked;
-  const v = new THREE.Vector3(), col = new THREE.Color();
-  current.traverse(o => {
-    if (!o.isMesh) return;
-    const pos = o.geometry.attributes.position;
-    const arr = new Float32Array(pos.count * 3);
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
-      let u = (v.x - c.x) / (h * aspect) * f + 0.5;
-      if (flip) u = 1 - u;
-      const t = (v.y - c.y) / h * f + 0.5 + shift;
-      const px = Math.min(W - 1, Math.max(0, Math.round(u * (W - 1))));
-      const py = Math.min(H - 1, Math.max(0, Math.round((1 - t) * (H - 1))));
-      const k = (py * W + px) * 4;
-      col.setRGB(d[k] / 255, d[k + 1] / 255, d[k + 2] / 255, THREE.SRGBColorSpace);
-      arr[i * 3] = col.r; arr[i * 3 + 1] = col.g; arr[i * 3 + 2] = col.b;
-    }
-    o.geometry.setAttribute("color", new THREE.BufferAttribute(arr, 3));
-    o.material = colorMat;
-  });
-}
-
-$("pickPhoto").addEventListener("click", () => $("photo").click());
 $("photo").addEventListener("change", e => {
   const f = e.target.files[0];
   if (f) loadPhoto(f);
   e.target.value = "";
 });
-["zoom", "shift", "flip"].forEach(id => $(id).addEventListener("input", applyColor));
+
+$("rot").addEventListener("change", e => { controls.autoRotate = e.target.checked; });
+
 $("noColor").addEventListener("click", () => {
-  photoData = null;
-  if (current) current.traverse(o => { if (o.isMesh) o.material = mat; });
+  if (current) current.traverse(o => { if (o.isMesh) o.material = grayMat; });
+  $("noColor").hidden = true;
   status("Warna dihapus.");
 });
 
