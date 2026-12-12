@@ -33,6 +33,7 @@
   #stage { position: relative; width: 100%; height: 400px; background: var(--stage); border-radius: 10px; overflow: hidden; touch-action: none; }
   #stage canvas { display: block; width: 100%; height: 100%; }
   #empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; color: var(--muted); font-size: .95rem; pointer-events: none; }
+  #empty[hidden] { display: none; }
   #status { min-height: 1.4em; font-size: .9rem; color: var(--muted); }
   #status.err { color: var(--err); }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -82,6 +83,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 
 const $ = id => document.getElementById(id);
 const status = (t, err = false) => { $("status").textContent = t; $("status").className = err ? "err" : ""; };
@@ -122,7 +124,8 @@ const U = {
   sideTop: { value: new THREE.Color(0.3, 0.3, 0.3) },
   sideBot: { value: new THREE.Color(0.6, 0.5, 0.45) },
   yMin: { value: 0 },
-  yMax: { value: 1 }
+  yMax: { value: 1 },
+  blurMap: { value: null }
 };
 const photoMat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
 photoMat.onBeforeCompile = shader => {
@@ -131,23 +134,75 @@ photoMat.onBeforeCompile = shader => {
     .replace("#include <common>", "#include <common>\nvarying float vFront;\nvarying float vWorldY;")
     .replace("#include <begin_vertex>", "#include <begin_vertex>\nvFront = normal.z;\nvWorldY = (modelMatrix * vec4(transformed, 1.0)).y;");
   shader.fragmentShader = shader.fragmentShader
-    .replace("#include <common>", "#include <common>\nvarying float vFront;\nvarying float vWorldY;\nuniform vec3 sideTop;\nuniform vec3 sideBot;\nuniform float yMin;\nuniform float yMax;")
+    .replace("#include <common>", "#include <common>\nvarying float vFront;\nvarying float vWorldY;\nuniform vec3 sideTop;\nuniform vec3 sideBot;\nuniform float yMin;\nuniform float yMax;\nuniform sampler2D blurMap;")
     .replace("#include <map_fragment>", `#include <map_fragment>
       float hgt = yMax - yMin;
       float topness = smoothstep(yMin + 0.62 * hgt, yMin + 0.80 * hgt, vWorldY);
       vec3 sideCol = mix(sideBot, sideTop, topness);
-      float frontness = smoothstep(0.15, 0.6, vFront);
-      diffuseColor.rgb = mix(sideCol, diffuseColor.rgb, frontness);`);
+      vec3 soft = texture2D(blurMap, vMapUv).rgb;
+      float sharpW = smoothstep(0.35, 0.7, vFront);
+      float projW = smoothstep(-0.2, 0.15, vFront);
+      vec3 proj = mix(soft, diffuseColor.rgb, sharpW);
+      diffuseColor.rgb = mix(sideCol, proj, projW);`);
 };
 
 // ---------- Model ----------
 let current = null;
 let photo = null; // { canvas, tex, bbox:{x0,y0,x1,y1} }
 
-function setModel(obj) {
+// Haluskan permukaan: gabungkan titik kembar, ratakan sedikit (Taubin, volume tetap), hitung normal halus
+function smoothGeometry(src) {
+  let g = src.clone();
+  for (const n of ["normal", "uv", "uv1", "color"]) if (g.attributes[n]) g.deleteAttribute(n);
+  g = mergeVertices(g, 1e-5);
+  const pos = g.attributes.position, idx = g.index;
+  if (!idx || !pos.array) return src;
+  const n = pos.count, ia = idx.array, p = pos.array;
+  const key = (a, b) => (a < b ? a * n + b : b * n + a);
+  const edge = new Map();
+  const nb = Array.from({ length: n }, () => new Set());
+  for (let i = 0; i < ia.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = ia[i + k], b = ia[i + (k + 1) % 3];
+      nb[a].add(b); nb[b].add(a);
+      const kk = key(a, b);
+      edge.set(kk, (edge.get(kk) || 0) + 1);
+    }
+  }
+  const fixed = new Uint8Array(n); // tepi terbuka (misalnya dasar leher) tidak digeser
+  for (let i = 0; i < ia.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = ia[i + k], b = ia[i + (k + 1) % 3];
+      if (edge.get(key(a, b)) === 1) { fixed[a] = 1; fixed[b] = 1; }
+    }
+  }
+  const tmp = new Float32Array(p.length);
+  const step = lam => {
+    for (let v = 0; v < n; v++) {
+      const s = nb[v], v3 = v * 3;
+      if (fixed[v] || s.size === 0) { tmp[v3] = p[v3]; tmp[v3 + 1] = p[v3 + 1]; tmp[v3 + 2] = p[v3 + 2]; continue; }
+      let x = 0, y = 0, z = 0;
+      for (const u of s) { x += p[u * 3]; y += p[u * 3 + 1]; z += p[u * 3 + 2]; }
+      const m = s.size;
+      tmp[v3] = p[v3] + lam * (x / m - p[v3]);
+      tmp[v3 + 1] = p[v3 + 1] + lam * (y / m - p[v3 + 1]);
+      tmp[v3 + 2] = p[v3 + 2] + lam * (z / m - p[v3 + 2]);
+    }
+    p.set(tmp);
+  };
+  for (let it = 0; it < 4; it++) { step(0.5); step(-0.53); }
+  pos.needsUpdate = true;
+  g.computeVertexNormals();
+  return g;
+}
+
+function setModel(obj, smooth) {
   if (current) scene.remove(current);
   obj.traverse(o => {
     if (o.isMesh) {
+      if (smooth) {
+        try { o.geometry = smoothGeometry(o.geometry); } catch (e) { /* pakai bentuk asli */ }
+      }
       if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
       o.material = grayMat;
     }
@@ -218,7 +273,55 @@ function analyze(canvas) {
     const n = a[3] || 1;
     return new THREE.Color().setRGB((a[3] ? a[0] / n : fb) / 255, (a[3] ? a[1] / n : fb) / 255, (a[3] ? a[2] / n : fb) / 255, THREE.SRGBColorSpace);
   };
-  return { bbox: { x0, y0, x1, y1 }, top: toColor(top, 90), mid: toColor(mid, 160) };
+  // Peta warna lembut: warna benda disebar halus ke tepi, dipakai untuk sisi samping model
+  const rgb = (a, fb) => a[3] ? [a[0] / a[3], a[1] / a[3], a[2] / a[3]] : [fb, fb, fb];
+  const topRGB = rgb(top, 90), midRGB = rgb(mid, 160);
+  const gw = 48, gh = Math.max(8, Math.round(48 * H / W));
+  const sum = new Float32Array(gw * gh * 3), cnt = new Uint32Array(gw * gh), tot = new Uint32Array(gw * gh);
+  for (let y = 0; y < H; y++) {
+    const gy = Math.min(gh - 1, Math.floor(y * gh / H));
+    for (let x = 0; x < W; x++) {
+      const gi = gy * gw + Math.min(gw - 1, Math.floor(x * gw / W));
+      tot[gi]++;
+      const k = (y * W + x) * 4;
+      if (!isSubject(k)) continue;
+      cnt[gi]++;
+      sum[gi * 3] += d[k]; sum[gi * 3 + 1] += d[k + 1]; sum[gi * 3 + 2] += d[k + 2];
+    }
+  }
+  let grid = new Float32Array(gw * gh * 3);
+  for (let gy = 0; gy < gh; gy++) {
+    const yy = (gy + 0.5) / gh * H;
+    const fb = yy < topLimit ? topRGB : midRGB;
+    for (let gx = 0; gx < gw; gx++) {
+      const gi = gy * gw + gx, t = tot[gi] || 1, miss = t - cnt[gi];
+      for (let c3 = 0; c3 < 3; c3++) grid[gi * 3 + c3] = (sum[gi * 3 + c3] + fb[c3] * miss) / t;
+    }
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    const out = new Float32Array(grid.length);
+    for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+      for (let c3 = 0; c3 < 3; c3++) {
+        let s = 0, n = 0;
+        for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+          const yy = gy + oy, xx = gx + ox;
+          if (yy < 0 || yy >= gh || xx < 0 || xx >= gw) continue;
+          s += grid[(yy * gw + xx) * 3 + c3]; n++;
+        }
+        out[(gy * gw + gx) * 3 + c3] = s / n;
+      }
+    }
+    grid = out;
+  }
+  const soft = document.createElement("canvas");
+  soft.width = gw; soft.height = gh;
+  const sctx = soft.getContext("2d");
+  const simg = sctx.createImageData(gw, gh);
+  for (let i = 0; i < gw * gh; i++) {
+    simg.data[i * 4] = grid[i * 3]; simg.data[i * 4 + 1] = grid[i * 3 + 1]; simg.data[i * 4 + 2] = grid[i * 3 + 2]; simg.data[i * 4 + 3] = 255;
+  }
+  sctx.putImageData(simg, 0, 0);
+  return { bbox: { x0, y0, x1, y1 }, top: toColor(top, 90), mid: toColor(mid, 160), soft };
 }
 
 function loadPhoto(file) {
@@ -235,7 +338,14 @@ function loadPhoto(file) {
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    photo = { canvas: c, tex, bbox: a.bbox };
+    const blurTex = new THREE.CanvasTexture(a.soft);
+    blurTex.colorSpace = THREE.SRGBColorSpace;
+    blurTex.generateMipmaps = false;
+    blurTex.minFilter = THREE.LinearFilter;
+    blurTex.magFilter = THREE.LinearFilter;
+    if (photo && photo.blurTex) photo.blurTex.dispose();
+    U.blurMap.value = blurTex;
+    photo = { canvas: c, tex, blurTex, bbox: a.bbox };
     U.sideTop.value.copy(a.top);
     U.sideBot.value.copy(a.mid);
     photoMat.map = tex;
@@ -289,7 +399,7 @@ $("file").addEventListener("change", async e => {
   status("Membaca " + f.name + "...");
   try {
     if (ext === "obj") {
-      setModel(new OBJLoader().parse(await f.text()));
+      setModel(new OBJLoader().parse(await f.text()), true);
     } else if (ext === "glb" || ext === "gltf") {
       const buf = await f.arrayBuffer();
       const gltf = await new Promise((ok, fail) => new GLTFLoader().parse(buf, "", ok, fail));
