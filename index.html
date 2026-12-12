@@ -74,6 +74,25 @@
       <label><input id="wire" type="checkbox"> Garis kerangka</label>
     </div>
   </section>
+
+  <section class="card">
+    <h2>3. Beri warna dari foto (opsional)</h2>
+    <p class="sub">Foto ditempel dari arah depan. Paling cocok untuk wajah atau benda yang difoto lurus dari depan.</p>
+    <button id="pickPhoto" type="button">Pilih foto untuk warna</button>
+    <input id="photo" type="file" accept="image/*">
+    <div class="row">
+      <label for="zoom">Ukuran foto</label>
+      <input id="zoom" type="range" min="0.5" max="2" step="0.02" value="1">
+    </div>
+    <div class="row">
+      <label for="shift">Geser naik/turun</label>
+      <input id="shift" type="range" min="-0.5" max="0.5" step="0.01" value="0">
+    </div>
+    <div class="row">
+      <label><input id="flip" type="checkbox"> Balik kiri-kanan</label>
+      <button id="noColor" class="ghost" type="button">Hapus warna</button>
+    </div>
+  </section>
 </main>
 
 <script type="module">
@@ -135,6 +154,7 @@ function setModel(obj) {
   controls.target.set(0, 0, 0);
   controls.update();
   $("empty").hidden = true;
+  if (photoData) applyColor();
 }
 
 $("pick").addEventListener("click", () => $("file").click());
@@ -163,7 +183,74 @@ $("file").addEventListener("change", async e => {
 });
 
 $("rot").addEventListener("change", e => { controls.autoRotate = e.target.checked; });
-$("wire").addEventListener("change", e => { mat.wireframe = e.target.checked; });
+$("wire").addEventListener("change", e => { mat.wireframe = e.target.checked; colorMat.wireframe = e.target.checked; });
+
+// ---- Warna dari foto: foto ditempel dari depan ke setiap titik model ----
+let photoData = null;
+const colorMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
+
+function loadPhoto(file) {
+  const img = new Image();
+  img.onload = () => {
+    const k = Math.min(1, 1024 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.width * k));
+    c.height = Math.max(1, Math.round(img.height * k));
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    photoData = ctx.getImageData(0, 0, c.width, c.height);
+    URL.revokeObjectURL(img.src);
+    if (current) { applyColor(); status("Warna dari foto sudah ditempel."); }
+    else status("Foto siap. Buka file model (langkah 2) untuk menempelkannya.");
+  };
+  img.onerror = () => status("Foto tidak bisa dibaca.", true);
+  img.src = URL.createObjectURL(file);
+}
+
+function applyColor() {
+  if (!current || !photoData) return;
+  current.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(current);
+  const c = box.getCenter(new THREE.Vector3());
+  const h = box.getSize(new THREE.Vector3()).y || 1;
+  const W = photoData.width, H = photoData.height, d = photoData.data;
+  const aspect = W / H;
+  const f = 1 / Number($("zoom").value);
+  const shift = Number($("shift").value);
+  const flip = $("flip").checked;
+  const v = new THREE.Vector3(), col = new THREE.Color();
+  current.traverse(o => {
+    if (!o.isMesh) return;
+    const pos = o.geometry.attributes.position;
+    const arr = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      let u = (v.x - c.x) / (h * aspect) * f + 0.5;
+      if (flip) u = 1 - u;
+      const t = (v.y - c.y) / h * f + 0.5 + shift;
+      const px = Math.min(W - 1, Math.max(0, Math.round(u * (W - 1))));
+      const py = Math.min(H - 1, Math.max(0, Math.round((1 - t) * (H - 1))));
+      const k = (py * W + px) * 4;
+      col.setRGB(d[k] / 255, d[k + 1] / 255, d[k + 2] / 255, THREE.SRGBColorSpace);
+      arr[i * 3] = col.r; arr[i * 3 + 1] = col.g; arr[i * 3 + 2] = col.b;
+    }
+    o.geometry.setAttribute("color", new THREE.BufferAttribute(arr, 3));
+    o.material = colorMat;
+  });
+}
+
+$("pickPhoto").addEventListener("click", () => $("photo").click());
+$("photo").addEventListener("change", e => {
+  const f = e.target.files[0];
+  if (f) loadPhoto(f);
+  e.target.value = "";
+});
+["zoom", "shift", "flip"].forEach(id => $(id).addEventListener("input", applyColor));
+$("noColor").addEventListener("click", () => {
+  photoData = null;
+  if (current) current.traverse(o => { if (o.isMesh) o.material = mat; });
+  status("Warna dihapus.");
+});
 
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
 </script>
