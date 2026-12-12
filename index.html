@@ -312,8 +312,17 @@ function analyze(canvas) {
   const topRGB = hairRGB, midRGB = skinRGB;
   const topLimit = y0 + 0.55 * headH;
 
+  // Warna leher dan dada (di bawah dagu), dipakai untuk punggung dan bahu
+  const nk = [0, 0, 0, 0];
+  for (let y = neckY; y <= y1 && y < H; y++) for (let x = sxa; x <= sxb; x++) {
+    const k = (y * W + x) * 4;
+    if (!isSubject(k)) continue;
+    nk[0] += d[k]; nk[1] += d[k + 1]; nk[2] += d[k + 2]; nk[3]++;
+  }
+  const neckRGB = nk[3] > 20 ? [nk[0] / nk[3], nk[1] / nk[3], nk[2] / nk[3]] : skinRGB;
+
   // Peta warna lembut: warna benda disebar halus ke tepi, dipakai untuk sisi samping model
-  const gw = 48, gh = Math.max(8, Math.round(48 * H / W));
+  const gw = 96, gh = Math.max(8, Math.round(96 * H / W));
   const sum = new Float32Array(gw * gh * 3), cnt = new Uint32Array(gw * gh), tot = new Uint32Array(gw * gh);
   for (let y = 0; y < H; y++) {
     const gy = Math.min(gh - 1, Math.floor(y * gh / H));
@@ -329,7 +338,7 @@ function analyze(canvas) {
   let grid = new Float32Array(gw * gh * 3);
   for (let gy = 0; gy < gh; gy++) {
     const yy = (gy + 0.5) / gh * H;
-    const fb = yy < topLimit ? topRGB : midRGB;
+    const fb = yy < topLimit ? topRGB : (yy < neckY ? midRGB : neckRGB);
     for (let gx = 0; gx < gw; gx++) {
       const gi = gy * gw + gx, t = tot[gi] || 1, miss = t - cnt[gi];
       for (let c3 = 0; c3 < 3; c3++) grid[gi * 3 + c3] = (sum[gi * 3 + c3] + fb[c3] * miss) / t;
@@ -358,7 +367,7 @@ function analyze(canvas) {
     simg.data[i * 4] = grid[i * 3]; simg.data[i * 4 + 1] = grid[i * 3 + 1]; simg.data[i * 4 + 2] = grid[i * 3 + 2]; simg.data[i * 4 + 3] = 255;
   }
   sctx.putImageData(simg, 0, 0);
-  return { bbox: { x0, y0, x1, y1 }, topRGB, midRGB, soft, headH, hairlineY, hasHair };
+  return { bbox: { x0, y0, x1, y1 }, topRGB, midRGB, neckRGB, neckY, soft, headH, hairlineY, hasHair, bg: hasBg ? [br, bg, bb] : null };
 }
 
 function readPhoto(file) {
@@ -392,6 +401,29 @@ async function loadPhoto(file, isBack) {
   }
 }
 
+// Potong sebagian foto, latar belakangnya diganti warna tertentu supaya tidak ada sudut hitam
+function cleanRegion(sx, sy, sw, sh, fill) {
+  sx = Math.max(0, Math.floor(sx)); sy = Math.max(0, Math.floor(sy));
+  sw = Math.max(2, Math.min(photo.canvas.width - sx, Math.round(sw)));
+  sh = Math.max(2, Math.min(photo.canvas.height - sy, Math.round(sh)));
+  const c = document.createElement("canvas");
+  c.width = sw; c.height = sh;
+  const t = c.getContext("2d");
+  t.drawImage(photo.canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  const im = t.getImageData(0, 0, sw, sh), p = im.data;
+  const bgc = photo.bg;
+  for (let i = 0; i < p.length; i += 4) {
+    let isBg = p[i + 3] < 128;
+    if (!isBg && bgc) {
+      const dr = p[i] - bgc[0], dg = p[i + 1] - bgc[1], db = p[i + 2] - bgc[2];
+      isBg = dr * dr + dg * dg + db * db < 3600;
+    }
+    if (isBg) { p[i] = fill[0]; p[i + 1] = fill[1]; p[i + 2] = fill[2]; p[i + 3] = 255; }
+  }
+  t.putImageData(im, 0, 0);
+  return c;
+}
+
 // Atlas tekstur: [foto depan | warna lembut | foto belakang atau perkiraan]
 function buildAtlas() {
   const cw = photo.canvas.width, ch = photo.canvas.height;
@@ -411,26 +443,47 @@ function buildAtlas() {
     const rgba = (a, al) => `rgba(${Math.round(a[0])},${Math.round(a[1])},${Math.round(a[2])},${al})`;
     const napeY = Math.min(ch - 1, b.y0 + 0.82 * hh);
     const fade = Math.max(2, 0.07 * hh);
-    g.fillStyle = rgba(photo.midRGB, 1);
+    g.fillStyle = rgba(photo.neckRGB, 1);
     g.fillRect(ox, 0, cw, ch);
     if (photo.hasHair) {
       g.fillStyle = rgba(photo.topRGB, 1);
       g.fillRect(ox, 0, cw, napeY + fade);
       // tekstur rambut: potongan rambut dari foto depan, dibalik dan diregangkan ke bawah seperti helai rambut
-      const px = b.x0 + bw * 0.25, pw = bw * 0.5;
-      const py = b.y0 + 0.06 * hh;
-      const ph = Math.max(4, photo.hairlineY - py);
+      const px = b.x0 + bw * 0.30, pw = bw * 0.40;
+      const py = b.y0 + 0.12 * hh;
+      const ph = Math.max(6, photo.hairlineY - py);
+      const patch = cleanRegion(px, py, pw, ph, photo.topRGB);
       g.save();
       g.translate(ox + b.x0 + bw, 0);
       g.scale(-1, 1);
-      g.drawImage(photo.canvas, px, py, pw, ph, 0, b.y0, bw, napeY - b.y0);
+      g.drawImage(patch, 0, b.y0, bw, napeY - b.y0);
       g.restore();
-      // sambungan halus rambut ke kulit di tengkuk
+      // sambungan halus rambut ke warna leher di tengkuk
       const gr = g.createLinearGradient(0, napeY - fade, 0, napeY + fade);
-      gr.addColorStop(0, rgba(photo.midRGB, 0));
-      gr.addColorStop(1, rgba(photo.midRGB, 1));
+      gr.addColorStop(0, rgba(photo.neckRGB, 0));
+      gr.addColorStop(1, rgba(photo.neckRGB, 1));
       g.fillStyle = gr;
       g.fillRect(ox, napeY - fade, cw, ch - (napeY - fade));
+    }
+    // Punggung dan bahu: warna leher dan dada dari foto depan, dibalik kiri-kanan (mengikuti warna, tidak harus sama)
+    const ly0 = Math.round(Math.min(photo.neckY, ch - 4));
+    const lh = ch - ly0;
+    if (lh > 4) {
+      const strip = cleanRegion(b.x0, ly0, bw, lh, photo.neckRGB);
+      const tmp = document.createElement("canvas");
+      tmp.width = strip.width; tmp.height = strip.height;
+      const t = tmp.getContext("2d");
+      t.translate(tmp.width, 0);
+      t.scale(-1, 1);
+      t.drawImage(strip, 0, 0);
+      t.setTransform(1, 0, 0, 1, 0, 0);
+      t.globalCompositeOperation = "destination-in";
+      const mk = t.createLinearGradient(0, 0, 0, Math.max(4, fade * 2));
+      mk.addColorStop(0, "rgba(0,0,0,0)");
+      mk.addColorStop(1, "rgba(0,0,0,1)");
+      t.fillStyle = mk;
+      t.fillRect(0, 0, tmp.width, tmp.height);
+      g.drawImage(tmp, ox + b.x0, ly0);
     }
   }
   if (atlasTex) atlasTex.dispose();
@@ -472,7 +525,7 @@ function applyPhoto() {
     const uv = new Float32Array(pos.count * 2);
     for (let t = 0; t + 2 < pos.count; t += 3) {
       const nz = (nor.getZ(t) + nor.getZ(t + 1) + nor.getZ(t + 2)) / 3;
-      const zone = nz >= 0.3 ? 0 : (nz >= -0.2 ? 1 : 2);
+      const zone = nz >= 0.05 ? 0 : (nz >= -0.25 ? 1 : 2);
       for (let k = 0; k < 3; k++) {
         v.fromBufferAttribute(pos, t + k).applyMatrix4(o.matrixWorld);
         let fu, fv;
