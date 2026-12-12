@@ -29,6 +29,7 @@
            text-align: center; text-decoration: none; display: block; }
   button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line); }
   button:focus-visible, a.btn:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button[hidden] { display: none; }
   input[type=file] { display: none; }
   #stage { position: relative; width: 100%; height: 400px; background: var(--stage); border-radius: 10px; overflow: hidden; touch-action: none; }
   #stage canvas { display: block; width: 100%; height: 100%; }
@@ -38,6 +39,7 @@
   #status.err { color: var(--err); }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chk { display: flex; gap: 8px; align-items: center; font-size: .9rem; color: var(--muted); }
+  .hint { font-size: .85rem; color: var(--muted); }
 </style>
 <script type="importmap">
 { "imports": {
@@ -69,11 +71,15 @@
     <div id="status" role="status"></div>
     <div class="row">
       <button id="pick" type="button">Pilih file model</button>
-      <button id="pickPhoto" type="button">Pilih foto</button>
+      <button id="pickPhoto" type="button">Pilih foto depan</button>
     </div>
+    <button id="pickBack" class="ghost" type="button">Tambah foto belakang (opsional)</button>
+    <p class="hint">Foto belakang kepala atau benda membuat warna sisi belakang sesuai aslinya. Tanpa foto belakang, warnanya diperkirakan dari foto depan.</p>
     <input id="file" type="file">
     <input id="photo" type="file" accept="image/*">
+    <input id="photoBack" type="file" accept="image/*">
     <label class="chk"><input id="rot" type="checkbox" checked> Putar otomatis</label>
+    <button id="save" type="button" hidden>Simpan hasil (GLB)</button>
     <button id="noColor" class="ghost" type="button" hidden>Hapus warna</button>
   </section>
 </main>
@@ -83,6 +89,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 
 const $ = id => document.getElementById(id);
@@ -118,39 +125,9 @@ resize();
 
 // ---------- Bahan ----------
 const grayMat = new THREE.MeshStandardMaterial({ color: 0xbfc5c2, roughness: 0.7, metalness: 0, side: THREE.DoubleSide });
-
-// Bahan berfoto: tekstur dari foto untuk sisi depan, warna rata-rata untuk sisi dan belakang
-const U = {
-  sideTop: { value: new THREE.Color(0.3, 0.3, 0.3) },
-  sideBot: { value: new THREE.Color(0.6, 0.5, 0.45) },
-  yMin: { value: 0 },
-  yMax: { value: 1 },
-  blurMap: { value: null }
-};
 const photoMat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
-photoMat.onBeforeCompile = shader => {
-  Object.assign(shader.uniforms, U);
-  shader.vertexShader = shader.vertexShader
-    .replace("#include <common>", "#include <common>\nvarying float vFront;\nvarying float vWorldY;")
-    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvFront = normal.z;\nvWorldY = (modelMatrix * vec4(transformed, 1.0)).y;");
-  shader.fragmentShader = shader.fragmentShader
-    .replace("#include <common>", "#include <common>\nvarying float vFront;\nvarying float vWorldY;\nuniform vec3 sideTop;\nuniform vec3 sideBot;\nuniform float yMin;\nuniform float yMax;\nuniform sampler2D blurMap;")
-    .replace("#include <map_fragment>", `#include <map_fragment>
-      float hgt = yMax - yMin;
-      float topness = smoothstep(yMin + 0.62 * hgt, yMin + 0.80 * hgt, vWorldY);
-      vec3 sideCol = mix(sideBot, sideTop, topness);
-      vec3 soft = texture2D(blurMap, vMapUv).rgb;
-      float sharpW = smoothstep(0.35, 0.7, vFront);
-      float projW = smoothstep(-0.2, 0.15, vFront);
-      vec3 proj = mix(soft, diffuseColor.rgb, sharpW);
-      diffuseColor.rgb = mix(sideCol, proj, projW);`);
-};
 
-// ---------- Model ----------
-let current = null;
-let photo = null; // { canvas, tex, bbox:{x0,y0,x1,y1} }
-
-// Haluskan permukaan: gabungkan titik kembar, ratakan sedikit (Taubin, volume tetap), hitung normal halus
+// ---------- Haluskan permukaan ----------
 function smoothGeometry(src) {
   let g = src.clone();
   for (const n of ["normal", "uv", "uv1", "color"]) if (g.attributes[n]) g.deleteAttribute(n);
@@ -169,7 +146,7 @@ function smoothGeometry(src) {
       edge.set(kk, (edge.get(kk) || 0) + 1);
     }
   }
-  const fixed = new Uint8Array(n); // tepi terbuka (misalnya dasar leher) tidak digeser
+  const fixed = new Uint8Array(n);
   for (let i = 0; i < ia.length; i += 3) {
     for (let k = 0; k < 3; k++) {
       const a = ia[i + k], b = ia[i + (k + 1) % 3];
@@ -196,16 +173,24 @@ function smoothGeometry(src) {
   return g;
 }
 
+// ---------- Model ----------
+let current = null;
+let photo = null;     // foto depan: { canvas, bbox, topRGB, midRGB, soft }
+let backPhoto = null; // foto belakang (opsional)
+let atlasTex = null;
+
 function setModel(obj, smooth) {
   if (current) scene.remove(current);
   obj.traverse(o => {
-    if (o.isMesh) {
-      if (smooth) {
-        try { o.geometry = smoothGeometry(o.geometry); } catch (e) { /* pakai bentuk asli */ }
-      }
-      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
-      o.material = grayMat;
+    if (!o.isMesh) return;
+    if (smooth) {
+      try { o.geometry = smoothGeometry(o.geometry); } catch (e) { /* pakai bentuk asli */ }
     }
+    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    const hasLook = o.material && (o.material.map || o.geometry.attributes.color);
+    if (!hasLook) o.material = grayMat;
+    o.userData.baseGeo = o.geometry;
+    o.userData.baseMat = o.material;
   });
   const box = new THREE.Box3().setFromObject(obj);
   const size = box.getSize(new THREE.Vector3());
@@ -219,15 +204,16 @@ function setModel(obj, smooth) {
   controls.target.set(0, 0, 0);
   controls.update();
   $("empty").hidden = true;
-  if (photo) applyPhoto(); else status("Model dibuka. Pilih foto agar berwarna.");
+  $("save").hidden = false;
+  $("noColor").hidden = true;
+  if (photo) applyPhoto(); else status("Model dibuka. Pilih foto depan agar berwarna.");
 }
 
-// ---------- Foto: baca, cari posisi benda, hitung warna sisi ----------
+// ---------- Foto: baca, cari posisi benda, warna lembut ----------
 function analyze(canvas) {
   const W = canvas.width, H = canvas.height;
   const d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
 
-  // warna latar dari tepi foto
   const ring = Math.max(1, Math.round(Math.min(W, H) * 0.02));
   let br = 0, bg = 0, bb = 0, bn = 0;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -247,8 +233,13 @@ function analyze(canvas) {
   };
 
   const rows = new Uint32Array(H), cols = new Uint32Array(W);
+  const rMin = new Int32Array(H).fill(W), rMax = new Int32Array(H).fill(-1);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    if (isSubject((y * W + x) * 4)) { rows[y]++; cols[x]++; }
+    if (isSubject((y * W + x) * 4)) {
+      rows[y]++; cols[x]++;
+      if (x < rMin[y]) rMin[y] = x;
+      if (x > rMax[y]) rMax[y] = x;
+    }
   }
   const tr = Math.max(2, W * 0.01), tc = Math.max(2, H * 0.01);
   let y0 = 0, y1 = H - 1, x0 = 0, x1 = W - 1;
@@ -256,26 +247,72 @@ function analyze(canvas) {
   while (y1 > y0 && rows[y1] < tr) y1--;
   while (x0 < W && cols[x0] < tc) x0++;
   while (x1 > x0 && cols[x1] < tc) x1--;
-  if (y1 - y0 < H * 0.2 || x1 - x0 < W * 0.2) { x0 = 0; y0 = 0; x1 = W - 1; y1 = H - 1; } // gagal deteksi, pakai seluruh foto
+  if (y1 - y0 < H * 0.2 || x1 - x0 < W * 0.2) { x0 = 0; y0 = 0; x1 = W - 1; y1 = H - 1; }
 
-  // warna rata-rata: bagian atas (rambut/atas benda) dan bagian tengah
   const sh = y1 - y0 + 1;
-  const topLimit = y0 + sh * 0.22, midLo = y0 + sh * 0.25, midHi = y0 + sh * 0.75;
-  const top = [0, 0, 0, 0], mid = [0, 0, 0, 0];
-  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+  const bw0 = x1 - x0 + 1;
+
+  // Leher: baris tersempit di antara 40% dan 85% tinggi benda. Dari situ tinggi kepala diperkirakan.
+  let neckY = Math.round(y0 + 0.55 * sh), bestW = 1e9;
+  for (let y = Math.round(y0 + 0.40 * sh); y <= Math.round(y0 + 0.85 * sh) && y < H; y++) {
+    let s = 0, n = 0;
+    for (let k = -2; k <= 2; k++) {
+      const yy = y + k;
+      if (yy >= 0 && yy < H && rows[yy] > 0) { s += rMax[yy] - rMin[yy] + 1; n++; }
+    }
+    if (n && s / n < bestW) { bestW = s / n; neckY = y; }
+  }
+  const headH = Math.max(8, neckY - y0);
+
+  // Warna kulit: area dahi sampai pipi, buang piksel yang terlalu gelap (alis, janggut) atau terlalu terang
+  const lum = k => 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2];
+  const sy0 = Math.round(y0 + 0.35 * headH), sy1 = Math.round(y0 + 0.70 * headH);
+  const sxa = Math.round(x0 + bw0 * 0.30), sxb = Math.round(x0 + bw0 * 0.70);
+  const hist = new Uint32Array(256);
+  let hn = 0;
+  for (let y = sy0; y <= sy1 && y < H; y++) for (let x = sxa; x <= sxb; x++) {
     const k = (y * W + x) * 4;
     if (!isSubject(k)) continue;
-    const acc = y < topLimit ? top : (y >= midLo && y <= midHi ? mid : null);
-    if (!acc) continue;
-    acc[0] += d[k]; acc[1] += d[k + 1]; acc[2] += d[k + 2]; acc[3]++;
+    hist[Math.min(255, Math.round(lum(k)))]++; hn++;
   }
-  const toColor = (a, fb) => {
-    const n = a[3] || 1;
-    return new THREE.Color().setRGB((a[3] ? a[0] / n : fb) / 255, (a[3] ? a[1] / n : fb) / 255, (a[3] ? a[2] / n : fb) / 255, THREE.SRGBColorSpace);
-  };
+  const pct = q => { let a = 0; for (let i = 0; i < 256; i++) { a += hist[i]; if (a >= hn * q) return i; } return 255; };
+  const lo = pct(0.30), hi = pct(0.85);
+  const skin = [0, 0, 0, 0];
+  for (let y = sy0; y <= sy1 && y < H; y++) for (let x = sxa; x <= sxb; x++) {
+    const k = (y * W + x) * 4;
+    if (!isSubject(k)) continue;
+    const L = lum(k);
+    if (L < lo || L > hi) continue;
+    skin[0] += d[k]; skin[1] += d[k + 1]; skin[2] += d[k + 2]; skin[3]++;
+  }
+  const skinRGB = skin[3] ? [skin[0] / skin[3], skin[1] / skin[3], skin[2] / skin[3]] : [170, 130, 110];
+
+  // Rambut: piksel di bagian atas kepala yang warnanya jauh dari kulit
+  const hy1 = Math.round(y0 + 0.45 * headH);
+  const hair = [0, 0, 0, 0];
+  let hairlineY = y0, sawHair = false, found = false;
+  for (let y = y0; y <= hy1 && y < H; y++) {
+    let hp = 0, sp = 0;
+    for (let x = sxa - Math.round(bw0 * 0.05); x <= sxb + Math.round(bw0 * 0.05); x++) {
+      const k = (y * W + x) * 4;
+      if (!isSubject(k)) continue;
+      sp++;
+      const dr = d[k] - skinRGB[0], dg = d[k + 1] - skinRGB[1], db = d[k + 2] - skinRGB[2];
+      if (Math.sqrt(dr * dr + dg * dg + db * db) > 60) {
+        hp++; hair[0] += d[k]; hair[1] += d[k + 1]; hair[2] += d[k + 2]; hair[3]++;
+      }
+    }
+    const frac = sp ? hp / sp : 0;
+    if (frac >= 0.5) sawHair = true;
+    else if (sawHair && !found) { hairlineY = y; found = true; }
+  }
+  if (!found) hairlineY = sawHair ? hy1 : y0;
+  const hasHair = hair[3] > 20 && sawHair;
+  const hairRGB = hasHair ? [hair[0] / hair[3], hair[1] / hair[3], hair[2] / hair[3]] : skinRGB;
+  const topRGB = hairRGB, midRGB = skinRGB;
+  const topLimit = y0 + 0.55 * headH;
+
   // Peta warna lembut: warna benda disebar halus ke tepi, dipakai untuk sisi samping model
-  const rgb = (a, fb) => a[3] ? [a[0] / a[3], a[1] / a[3], a[2] / a[3]] : [fb, fb, fb];
-  const topRGB = rgb(top, 90), midRGB = rgb(mid, 160);
   const gw = 48, gh = Math.max(8, Math.round(48 * H / W));
   const sum = new Float32Array(gw * gh * 3), cnt = new Uint32Array(gw * gh), tot = new Uint32Array(gw * gh);
   for (let y = 0; y < H; y++) {
@@ -321,76 +358,150 @@ function analyze(canvas) {
     simg.data[i * 4] = grid[i * 3]; simg.data[i * 4 + 1] = grid[i * 3 + 1]; simg.data[i * 4 + 2] = grid[i * 3 + 2]; simg.data[i * 4 + 3] = 255;
   }
   sctx.putImageData(simg, 0, 0);
-  return { bbox: { x0, y0, x1, y1 }, top: toColor(top, 90), mid: toColor(mid, 160), soft };
+  return { bbox: { x0, y0, x1, y1 }, topRGB, midRGB, soft, headH, hairlineY, hasHair };
 }
 
-function loadPhoto(file) {
-  const img = new Image();
-  img.onload = () => {
-    const k = Math.min(1, 2048 / Math.max(img.width, img.height));
-    const c = document.createElement("canvas");
-    c.width = Math.max(1, Math.round(img.width * k));
-    c.height = Math.max(1, Math.round(img.height * k));
-    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-    URL.revokeObjectURL(img.src);
-    const a = analyze(c);
-    if (photo && photo.tex) photo.tex.dispose();
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    const blurTex = new THREE.CanvasTexture(a.soft);
-    blurTex.colorSpace = THREE.SRGBColorSpace;
-    blurTex.generateMipmaps = false;
-    blurTex.minFilter = THREE.LinearFilter;
-    blurTex.magFilter = THREE.LinearFilter;
-    if (photo && photo.blurTex) photo.blurTex.dispose();
-    U.blurMap.value = blurTex;
-    photo = { canvas: c, tex, blurTex, bbox: a.bbox };
-    U.sideTop.value.copy(a.top);
-    U.sideBot.value.copy(a.mid);
-    photoMat.map = tex;
-    photoMat.needsUpdate = true;
-    if (current) applyPhoto(); else status("Foto siap. Pilih file model untuk menempelkannya.");
-  };
-  img.onerror = () => status("Foto tidak bisa dibaca.", true);
-  img.src = URL.createObjectURL(file);
+function readPhoto(file) {
+  return new Promise((ok, fail) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.width * k));
+      c.height = Math.max(1, Math.round(img.height * k));
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      ok(c);
+    };
+    img.onerror = () => fail(new Error("Foto tidak bisa dibaca."));
+    img.src = URL.createObjectURL(file);
+  });
 }
 
-// Tempelkan foto: kotak benda di foto dicocokkan otomatis ke kotak model
+async function loadPhoto(file, isBack) {
+  try {
+    if (isBack && !photo) { status("Pilih foto depan dulu, baru foto belakang.", true); return; }
+    status("Membaca foto...");
+    const c = await readPhoto(file);
+    const item = { canvas: c, ...analyze(c) };
+    if (isBack) backPhoto = item; else photo = item;
+    if (current) applyPhoto();
+    else status(isBack ? "Foto belakang siap." : "Foto siap. Pilih file model untuk menempelkannya.");
+  } catch (err) {
+    status(err.message || "Foto gagal diproses.", true);
+  }
+}
+
+// Atlas tekstur: [foto depan | warna lembut | foto belakang atau perkiraan]
+function buildAtlas() {
+  const cw = photo.canvas.width, ch = photo.canvas.height;
+  const at = document.createElement("canvas");
+  at.width = cw * 3; at.height = ch;
+  const g = at.getContext("2d");
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  g.drawImage(photo.canvas, 0, 0, cw, ch);
+  g.drawImage(photo.soft, cw, 0, cw, ch);
+  if (backPhoto) {
+    g.drawImage(backPhoto.canvas, cw * 2, 0, cw, ch);
+  } else {
+    // Tanpa foto belakang: rambut belakang diambil dari rambut di foto depan, kulit dari warna kulit di foto
+    const b = photo.bbox, bw = b.x1 - b.x0 + 1, hh = photo.headH;
+    const ox = cw * 2;
+    const rgba = (a, al) => `rgba(${Math.round(a[0])},${Math.round(a[1])},${Math.round(a[2])},${al})`;
+    const napeY = Math.min(ch - 1, b.y0 + 0.82 * hh);
+    const fade = Math.max(2, 0.07 * hh);
+    g.fillStyle = rgba(photo.midRGB, 1);
+    g.fillRect(ox, 0, cw, ch);
+    if (photo.hasHair) {
+      g.fillStyle = rgba(photo.topRGB, 1);
+      g.fillRect(ox, 0, cw, napeY + fade);
+      // tekstur rambut: potongan rambut dari foto depan, dibalik dan diregangkan ke bawah seperti helai rambut
+      const px = b.x0 + bw * 0.25, pw = bw * 0.5;
+      const py = b.y0 + 0.06 * hh;
+      const ph = Math.max(4, photo.hairlineY - py);
+      g.save();
+      g.translate(ox + b.x0 + bw, 0);
+      g.scale(-1, 1);
+      g.drawImage(photo.canvas, px, py, pw, ph, 0, b.y0, bw, napeY - b.y0);
+      g.restore();
+      // sambungan halus rambut ke kulit di tengkuk
+      const gr = g.createLinearGradient(0, napeY - fade, 0, napeY + fade);
+      gr.addColorStop(0, rgba(photo.midRGB, 0));
+      gr.addColorStop(1, rgba(photo.midRGB, 1));
+      g.fillStyle = gr;
+      g.fillRect(ox, napeY - fade, cw, ch - (napeY - fade));
+    }
+  }
+  if (atlasTex) atlasTex.dispose();
+  atlasTex = new THREE.CanvasTexture(at);
+  atlasTex.colorSpace = THREE.SRGBColorSpace;
+  atlasTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return atlasTex;
+}
+
+// Tempelkan foto: kotak benda di foto dicocokkan otomatis ke kotak model.
+// Tiap segitiga dipetakan ke satu bagian atlas sesuai arah hadapnya, jadi tidak ada warna yang melar.
 function applyPhoto() {
   if (!current || !photo) return;
   current.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(current);
   const c = box.getCenter(new THREE.Vector3());
   const sz = box.getSize(new THREE.Vector3());
-  const W = photo.canvas.width, H = photo.canvas.height;
-  const b = photo.bbox;
-  const bw = (b.x1 - b.x0 + 1), bh = (b.y1 - b.y0 + 1);
-  const bcx = (b.x0 + b.x1) / 2, bcy = (b.y0 + b.y1) / 2;
+  const sx = sz.x || 1, sy = sz.y || 1;
+
+  const front = { W: photo.canvas.width, H: photo.canvas.height, b: photo.bbox };
+  const backSrc = backPhoto || photo;
+  const back = { W: backSrc.canvas.width, H: backSrc.canvas.height, b: backSrc.bbox };
+  for (const q of [front, back]) {
+    q.cx = (q.b.x0 + q.b.x1) / 2; q.cy = (q.b.y0 + q.b.y1) / 2;
+    q.w = q.b.x1 - q.b.x0 + 1; q.h = q.b.y1 - q.b.y0 + 1;
+  }
+
+  photoMat.map = buildAtlas();
+  photoMat.needsUpdate = true;
   const v = new THREE.Vector3();
-  U.yMin.value = box.min.y;
-  U.yMax.value = box.max.y;
+
   current.traverse(o => {
     if (!o.isMesh) return;
-    const pos = o.geometry.attributes.position;
+    const base = o.userData.baseGeo || o.geometry;
+    o.userData.baseGeo = base;
+    const g = base.index ? base.toNonIndexed() : base.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const pos = g.attributes.position, nor = g.attributes.normal;
     const uv = new Float32Array(pos.count * 2);
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
-      const px = bcx + (v.x - c.x) / (sz.x || 1) * bw;
-      const py = bcy - (v.y - c.y) / (sz.y || 1) * bh;
-      uv[i * 2] = px / W;
-      uv[i * 2 + 1] = 1 - py / H;
+    for (let t = 0; t + 2 < pos.count; t += 3) {
+      const nz = (nor.getZ(t) + nor.getZ(t + 1) + nor.getZ(t + 2)) / 3;
+      const zone = nz >= 0.3 ? 0 : (nz >= -0.2 ? 1 : 2);
+      for (let k = 0; k < 3; k++) {
+        v.fromBufferAttribute(pos, t + k).applyMatrix4(o.matrixWorld);
+        let fu, fv;
+        if (zone < 2) {
+          fu = (front.cx + (v.x - c.x) / sx * front.w) / front.W;
+          fv = (front.cy - (v.y - c.y) / sy * front.h) / front.H;
+        } else {
+          fu = (back.cx - (v.x - c.x) / sx * back.w) / back.W;
+          fv = (back.cy - (v.y - c.y) / sy * back.h) / back.H;
+        }
+        fu = Math.min(0.998, Math.max(0.002, fu));
+        fv = Math.min(0.998, Math.max(0.002, fv));
+        uv[(t + k) * 2] = (zone + fu) / 3;
+        uv[(t + k) * 2 + 1] = 1 - fv;
+      }
     }
-    o.geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    if (o.geometry !== base) o.geometry.dispose();
+    o.geometry = g;
     o.material = photoMat;
   });
   $("noColor").hidden = false;
-  status("Selesai. Warna sudah ditempel otomatis dari foto.");
+  status(backPhoto ? "Selesai. Warna depan dan belakang dari foto." : "Selesai. Warna depan dari foto, belakang diperkirakan.");
 }
 
 // ---------- Tombol ----------
 $("pick").addEventListener("click", () => $("file").click());
 $("pickPhoto").addEventListener("click", () => $("photo").click());
+$("pickBack").addEventListener("click", () => $("photoBack").click());
 
 $("file").addEventListener("change", async e => {
   const f = e.target.files[0];
@@ -403,7 +514,7 @@ $("file").addEventListener("change", async e => {
     } else if (ext === "glb" || ext === "gltf") {
       const buf = await f.arrayBuffer();
       const gltf = await new Promise((ok, fail) => new GLTFLoader().parse(buf, "", ok, fail));
-      setModel(gltf.scene);
+      setModel(gltf.scene, false);
     } else {
       throw new Error("Format tidak dikenali. Pilih file .obj atau .glb.");
     }
@@ -415,16 +526,41 @@ $("file").addEventListener("change", async e => {
 
 $("photo").addEventListener("change", e => {
   const f = e.target.files[0];
-  if (f) loadPhoto(f);
+  if (f) loadPhoto(f, false);
+  e.target.value = "";
+});
+$("photoBack").addEventListener("change", e => {
+  const f = e.target.files[0];
+  if (f) loadPhoto(f, true);
   e.target.value = "";
 });
 
 $("rot").addEventListener("change", e => { controls.autoRotate = e.target.checked; });
 
 $("noColor").addEventListener("click", () => {
-  if (current) current.traverse(o => { if (o.isMesh) o.material = grayMat; });
+  if (!current) return;
+  current.traverse(o => {
+    if (!o.isMesh || !o.userData.baseGeo) return;
+    if (o.geometry !== o.userData.baseGeo) o.geometry.dispose();
+    o.geometry = o.userData.baseGeo;
+    o.material = o.userData.baseMat;
+  });
   $("noColor").hidden = true;
   status("Warna dihapus.");
+});
+
+$("save").addEventListener("click", () => {
+  if (!current) return;
+  status("Menyimpan model...");
+  new GLTFExporter().parse(current, result => {
+    const blob = new Blob([result], { type: "model/gltf-binary" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "model-3d.glb";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status("Tersimpan sebagai model-3d.glb. Cek folder Unduhan di HP.");
+  }, err => status("Gagal menyimpan: " + (err && err.message ? err.message : err), true), { binary: true });
 });
 
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
