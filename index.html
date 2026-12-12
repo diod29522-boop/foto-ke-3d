@@ -26,13 +26,13 @@
   label.drop img { max-width: 100%; max-height: 260px; border-radius: 6px; }
   input[type=file] { display: none; }
   button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 12px 16px;
-           background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+           background: var(--accent); color: var(--accent-fg); cursor: pointer; width: 100%; }
   button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line); }
   button:disabled { opacity: .5; cursor: not-allowed; }
   button:focus-visible, label.drop:focus-within, input:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
   .row > * { flex: 1 1 140px; min-width: 0; }
-  input[type=text] { font: inherit; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--line);
+  input[type=text], input[type=number] { font: inherit; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--line);
                      background: var(--bg); color: var(--fg); }
   small, .hint { color: var(--muted); font-size: .85rem; }
   #status { min-height: 1.4em; font-size: .95rem; }
@@ -40,7 +40,8 @@
   model-viewer { width: 100%; height: 340px; background: var(--bg); border-radius: 10px; --poster-color: transparent; }
   details summary { cursor: pointer; color: var(--muted); }
   details > div { display: grid; gap: 8px; margin-top: 8px; }
-  a.btn { display: inline-block; text-align: center; text-decoration: none; }
+  a.btn { display: block; text-align: center; text-decoration: none; }
+  a.btn button { pointer-events: none; }
 </style>
 </head>
 <body>
@@ -52,21 +53,32 @@
 
   <section class="card">
     <label class="drop" id="drop" for="file">
-      <span id="dropText">Ketuk untuk memilih foto<br><small>Hasil terbaik: satu benda, latar polos</small></span>
+      <span>Ketuk untuk memilih foto<br><small>Hasil terbaik: satu benda, menghadap kamera, latar polos</small></span>
     </label>
     <input id="file" type="file" accept="image/*">
     <button id="go" disabled>Buat model 3D</button>
     <div id="status" role="status"></div>
     <details>
+      <summary>Pengaturan kualitas</summary>
+      <div>
+        <label for="faces">Jumlah segitiga (lebih besar = lebih halus)</label>
+        <input id="faces" type="number" value="50000" min="5000" max="200000" step="5000" inputmode="numeric">
+        <label for="octree">Detail (octree resolution)</label>
+        <input id="octree" type="number" value="256" min="128" max="512" step="64" inputmode="numeric">
+        <label for="steps">Langkah proses (lebih banyak = lebih rapi, lebih lama)</label>
+        <input id="steps" type="number" value="30" min="5" max="50" inputmode="numeric">
+      </div>
+    </details>
+    <details>
       <summary>Pengaturan lanjutan</summary>
       <div>
         <label for="space">Hugging Face Space</label>
-        <input id="space" type="text" value="stabilityai/TripoSR" autocapitalize="off" autocorrect="off">
+        <input id="space" type="text" value="frogleo/Image-to-3D" autocapitalize="off" autocorrect="off">
         <label for="api">Nama endpoint (api_name)</label>
-        <input id="api" type="text" value="/generate" autocapitalize="off" autocorrect="off">
+        <input id="api" type="text" value="/gen_shape" autocapitalize="off" autocorrect="off">
         <label for="tok">Token Hugging Face (opsional, menambah jatah gratis)</label>
         <input id="tok" type="text" placeholder="hf_..." autocapitalize="off" autocorrect="off">
-        <small>Nama Space dan endpoint bisa berubah. Jika gagal, buka halaman Space-nya, lihat "Use via API", lalu isi di sini.</small>
+        <small>Space ini hanya membuat bentuk (tanpa warna). Jika jatah GPU habis, coba lagi nanti atau isi token.</small>
       </div>
     </details>
   </section>
@@ -74,12 +86,9 @@
   <section class="card">
     <model-viewer id="mv" camera-controls auto-rotate shadow-intensity="1" touch-action="pan-y" alt="Model 3D hasil"></model-viewer>
     <p class="hint" id="mvHint">Belum ada model. Buat dari foto, atau buka file .glb milikmu.</p>
-    <div class="row">
-      <label class="ghost" style="display:contents">
-        <button class="ghost" id="openGlb" type="button">Buka file .glb</button>
-      </label>
-      <a class="btn" id="dl" hidden><button type="button" style="width:100%">Unduh model</button></a>
-    </div>
+    <a class="btn" id="dlGlb" hidden><button type="button">Unduh GLB</button></a>
+    <a class="btn" id="dlObj" hidden><button type="button" class="ghost">Unduh OBJ (untuk 3D printing)</button></a>
+    <button class="ghost" id="openGlb" type="button">Buka file .glb dari HP</button>
     <input id="glb" type="file" accept=".glb,.gltf,model/gltf-binary">
   </section>
 </main>
@@ -102,41 +111,67 @@ $("file").addEventListener("change", e => {
   status("");
 });
 
-function showModel(url, name) {
-  $("mv").src = url;
-  $("mvHint").textContent = "Geser untuk memutar, cubit untuk zoom.";
-  const a = $("dl"); a.href = url; a.download = name || "model.glb"; a.hidden = false;
+function setLink(el, url, name) {
+  if (url) { el.href = url; el.download = name; el.target = "_blank"; el.rel = "noopener"; el.hidden = false; }
+  else el.hidden = true;
 }
 
-function findModelUrl(data) {
+function showModel(glbUrl, objUrl) {
+  if (glbUrl) $("mv").src = glbUrl;
+  $("mvHint").textContent = "Geser untuk memutar, cubit untuk zoom.";
+  setLink($("dlGlb"), glbUrl, "model.glb");
+  setLink($("dlObj"), objUrl, "model.obj");
+}
+
+// Kumpulkan semua string/URL dari hasil Space, lalu pilih yang berakhiran .glb dan .obj
+function collect(data) {
+  const out = [];
   const stack = [data];
   while (stack.length) {
     const v = stack.pop();
     if (Array.isArray(v)) stack.push(...v);
-    else if (v && typeof v === "object") {
-      const u = v.url || v.path;
-      if (typeof u === "string" && /\.(glb|gltf|obj)(\?|$)/i.test(u)) return u;
-      stack.push(...Object.values(v));
-    }
+    else if (v && typeof v === "object") stack.push(...Object.values(v));
+    else if (typeof v === "string") out.push(v);
   }
-  return null;
+  return out;
+}
+
+function toAbsolute(p, space) {
+  if (/^https?:\/\//i.test(p)) return p;
+  const host = "https://" + space.toLowerCase().replace("/", "-").replace(/[._]/g, "-") + ".hf.space";
+  return host + (p.startsWith("/") ? p : "/" + p);
 }
 
 $("go").addEventListener("click", async () => {
   if (!photo) return;
   $("go").disabled = true;
   try {
+    const space = $("space").value.trim();
     status("Menghubungkan ke Space (bisa antre beberapa menit)...");
-    const opts = $("tok").value.trim() ? { hf_token: $("tok").value.trim() } : {};
-    const app = await Client.connect($("space").value.trim(), opts);
-    status("Memproses foto...");
-    const res = await app.predict($("api").value.trim(), [handle_file(photo)]);
-    const url = findModelUrl(res.data);
-    if (!url) throw new Error("Space tidak mengembalikan file model. Cek nama endpoint di pengaturan lanjutan.");
-    showModel(url, "model.glb");
+    const tok = $("tok").value.trim();
+    const app = await Client.connect(space, tok ? { hf_token: tok } : {});
+    status("Memproses foto, mohon tunggu...");
+    // Urutan input Space: image, num_steps, cfg_scale, seed, octree_resolution, num_chunks, target_face_num, randomize_seed
+    const args = [
+      handle_file(photo),
+      Number($("steps").value) || 30,
+      5.0,
+      1234,
+      Number($("octree").value) || 256,
+      8000,
+      Number($("faces").value) || 50000,
+      true
+    ];
+    const res = await app.predict($("api").value.trim(), args);
+    const strings = collect(res.data);
+    const glb = strings.find(s => /\.glb(\?|$)/i.test(s));
+    const obj = strings.find(s => /\.obj(\?|$)/i.test(s));
+    if (!glb && !obj) throw new Error("Space tidak mengembalikan file model.");
+    showModel(glb ? toAbsolute(glb, space) : null, obj ? toAbsolute(obj, space) : null);
     status("Selesai. Model ditampilkan di bawah.");
   } catch (err) {
-    status("Gagal: " + (err && err.message ? err.message : "kuota habis atau Space sedang tidak aktif") , true);
+    const msg = (err && (err.message || err.detail)) || "kuota habis atau Space sedang tidak aktif";
+    status("Gagal: " + msg, true);
   } finally {
     $("go").disabled = false;
   }
@@ -145,7 +180,8 @@ $("go").addEventListener("click", async () => {
 $("openGlb").addEventListener("click", () => $("glb").click());
 $("glb").addEventListener("change", e => {
   const f = e.target.files[0];
-  if (f) showModel(URL.createObjectURL(f), f.name);
+  if (!f) return;
+  showModel(URL.createObjectURL(f), null);
 });
 </script>
 </body>
